@@ -36,20 +36,27 @@ VERSION=$(shell case '$(IMAGE)' in \
 
 docker-build-image-copy:
 	@case '$(IMAGE)' in \
+	iol-xe-*.tar.gz) \
+		echo "--> Extracting CML IOL router archive"; \
+		python3 extract_cml_iol.py --archive '$(IMAGE)' --kind router --output-dir docker ;; \
+	ioll2-xe-*.tar.gz) \
+		echo "--> Extracting CML IOL-L2 switch archive"; \
+		python3 extract_cml_iol.py --archive '$(IMAGE)' --kind l2 --output-dir docker ;; \
 	*.tar.gz) \
-		echo "--> $(IMAGE) is a container archive, extracting IOL binary"; \
-		blob=; member=; \
-		for b in $$(tar -xzOf '$(IMAGE)' manifest.json | grep -o 'blobs/sha256/[0-9a-f]\{64\}'); do \
-			m=$$(tar -xzOf '$(IMAGE)' "$$b" 2>/dev/null | tar -tvf - 2>/dev/null \
-				| awk '/^-.*\.iol$$/ { print $$NF }' | tail -1); \
-			if [ -n "$$m" ]; then blob=$$b; member=$$m; fi; \
-		done; \
-		if [ -z "$$member" ]; then \
-			echo "ERROR: no IOL binary (*.iol) found in any layer of $(IMAGE)"; exit 1; \
-		fi; \
-		echo "--> Found $$member in $$blob"; \
-		tar -xzOf '$(IMAGE)' "$$blob" | tar -xOf - "$$member" > docker/iol.bin; \
-		[ -s docker/iol.bin ] || { echo "ERROR: extracted IOL binary is empty"; exit 1; }; \
-		;; \
-	*) cp $(IMAGE)* docker/ ;; \
+		echo "ERROR: Unsupported CML archive name: $(IMAGE)"; exit 1 ;; \
+	*) \
+		cp $(IMAGE)* docker/; \
+		rm -f docker/.iourc; \
+		if [ -f .iourc ]; then \
+			install -m 600 .iourc docker/.iourc; \
+		else \
+			touch docker/.iourc; chmod 600 docker/.iourc; \
+		fi ;; \
 	esac
+
+# Remove the local licensing file after a successful image build.
+.PHONY: docker-clean-iourc
+docker-build-extra: docker-clean-iourc
+
+docker-clean-iourc:
+	@rm -f docker/.iourc
