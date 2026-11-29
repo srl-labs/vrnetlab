@@ -174,5 +174,5 @@ hostname SW1
 interface Ethernet0/1
  description TO-PC1
  switchport mode access
- no
+ no shutdown
 ```

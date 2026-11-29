@@ -46,6 +46,7 @@ docker-build-image-copy:
 		echo "ERROR: Unsupported CML archive name: $(IMAGE)"; exit 1 ;; \
 	*) \
 		cp $(IMAGE)* docker/; \
+		chmod +x docker/*.bin; \
 		rm -f docker/.iourc; \
 		if [ -f .iourc ]; then \
 			install -m 600 .iourc docker/.iourc; \
