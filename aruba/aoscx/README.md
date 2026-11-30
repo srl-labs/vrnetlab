@@ -4,7 +4,7 @@ This is the vrnetlab docker image for ArubaOS-CX.
 
 ## Building the docker image
 
-Download the OVA image from [Aruba Support Portal](https://asp.arubanetworks.com/downloads/software/RmlsZTpkOGRiYjc2Ni0wMTdkLTExZWUtYTY3Yi00Zjg4YjUyOWExMzQ%3D). Unzip the downloaded zip file and then untar the OVA file to get the vmdk image.
+To download the OVA image from [HPE Networking Support](https://networkingsupport.hpe.com/) you need to create an account an then can search for AOS Switch Simulator and download it. Unzip the downloaded zip file and then untar the OVA file to get the vmdk image.
 Place the vmdk image into this folder, then run `make docker-image`.
 
 The image will be tagged with the timestamp present in the vmdk file. Optionally you can tag it with the release version of the downloaded software release:
