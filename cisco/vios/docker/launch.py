@@ -73,7 +73,6 @@ class VIOS_vm(vrnetlab.VM):
             smp="1",
             ram=ram,
             driveif="virtio",
-            use_scrapli=True,
         )
 
         self.hostname = hostname
@@ -131,7 +130,7 @@ class VIOS_vm(vrnetlab.VM):
         return
 
     def apply_config(self):
-        scrapli_timeout = os.getenv("SCRAPLI_TIMEOUT", vrnetlab.DEFAULT_SCRAPLI_TIMEOUT)
+        scrapli_timeout = vrnetlab.getenv_uint("SCRAPLI_TIMEOUT", vrnetlab.DEFAULT_SCRAPLI_TIMEOUT)
         self.logger.info(
             f"Scrapli timeout is {scrapli_timeout}s (default {vrnetlab.DEFAULT_SCRAPLI_TIMEOUT}s)"
         )

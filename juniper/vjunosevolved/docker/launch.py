@@ -7,13 +7,14 @@ import re
 import signal
 import subprocess
 import sys
-import uuid
 
 import vrnetlab
 from passlib.hash import sha512_crypt
 
 # loadable startup config
 STARTUP_CONFIG_FILE = "/config/startup-config.cfg"
+# initial configuration rendered from the init.conf template on every start
+JUNIPER_CONFIG_FILE = "juniper.conf"
 
 
 def handle_SIGCHLD(signal, frame):
@@ -43,9 +44,7 @@ logging.Logger.trace = trace
 
 class VJUNOSEVOLVED_vm(vrnetlab.VM):
     def __init__(self, hostname, username, password, conn_mode):
-        for e in os.listdir("/"):
-            if re.search(".qcow2$", e):
-                disk_image = "/" + e
+        disk_image = vrnetlab.find_disk_image()
         super(VJUNOSEVOLVED_vm, self).__init__(
             username,
             password,
@@ -60,24 +59,40 @@ class VJUNOSEVOLVED_vm(vrnetlab.VM):
         # device hostname
         self.hostname = hostname
         # create SHA-512 hash of the password
-        password_hash = sha512_crypt.hash("admin@123")
+        password_hash = sha512_crypt.hash(password)
 
-        # read init.conf configuration file to replace hostname placehodler
+        # read init.conf configuration file to replace hostname placeholder
         # with given hostname
         with open("init.conf", "r") as file:
             cfg = file.read()
 
-        cfg = cfg.replace("{MGMT_IP_IPV4}", self.mgmt_address_ipv4)
-        cfg = cfg.replace("{MGMT_GW_IPV4}", self.mgmt_gw_ipv4)
-        cfg = cfg.replace("{MGMT_IP_IPV6}", self.mgmt_address_ipv6)
-        cfg = cfg.replace("{MGMT_GW_IPV6}", self.mgmt_gw_ipv6)
-        cfg = cfg.replace("{HOSTNAME}", self.hostname)
+        ipv6_address_config = self.render_optional_mgmt_config(
+            "family inet6 {\n                address {address};\n            }",
+            address=self.mgmt_address_ipv6,
+        )
+        ipv6_route_config = self.render_optional_mgmt_config(
+            "rib mgmt_junos.inet6.0 {\n"
+            "                static {\n"
+            "                    route ::/0 next-hop {gateway};\n"
+            "                }\n"
+            "            }",
+            address=self.mgmt_address_ipv6,
+            gateway=self.mgmt_gw_ipv6,
+        )
+        cfg = (
+            cfg.replace("{MGMT_IP_IPV4}", self.mgmt_address_ipv4)
+            .replace("{MGMT_GW_IPV4}", self.mgmt_gw_ipv4)
+            .replace("{MGMT_IPV6_ADDRESS_CONFIG}", ipv6_address_config)
+            .replace("{MGMT_IPV6_ROUTE_CONFIG}", ipv6_route_config)
+            .replace("{HOSTNAME}", self.hostname)
+        )
         # replace CRYPT_PSWD file var with nodes given password
         # (Evo does not accept plaintext passwords in config)
         cfg = cfg.replace("{CRYPT_PSWD}", password_hash)
 
-        # write changes to init.conf file
-        with open("init.conf", "w") as file:
+        # write the rendered config to juniper.conf, keep init.conf intact
+        # so that the container can be restarted
+        with open(JUNIPER_CONFIG_FILE, "w") as file:
             file.write(cfg)
 
         # pass in user startup config
@@ -85,8 +100,6 @@ class VJUNOSEVOLVED_vm(vrnetlab.VM):
 
         # these QEMU cmd line args are translated from the shipped libvirt XML file
         self.qemu_args.extend(["-overcommit", "mem-lock=off"])
-        # generate UUID to attach
-        self.qemu_args.extend(["-uuid", str(uuid.uuid4())])
 
         # extend QEMU args with device USB details, xhci is the most virtualisation-friendly
         self.qemu_args.extend(["-device", "qemu-xhci,id=usb,bus=pci.0,addr=0x1.0x2"])
@@ -121,34 +134,32 @@ class VJUNOSEVOLVED_vm(vrnetlab.VM):
         try:
             parsed_junos_version = float(junos_version)
         except ValueError as e:
-             self.logger.error(f"Could not parse Junos version from filename {disk_image}! Expecting '12.3R4' style versioning to be present: {e}")
+            self.logger.error(
+                f"Could not parse Junos version from filename {disk_image}! Expecting '12.3R4' style versioning to be present: {e}"
+            )
 
         if parsed_junos_version is not None and parsed_junos_version >= 24.2:
             # vJunosEvolved 24.2R1 and up require UEFI
-            self.qemu_args.extend(["-bios", "/usr/share/qemu/OVMF.fd"])           
-        
+            self.qemu_args.extend(["-bios", "/usr/share/qemu/OVMF.fd"])
+
         self.conn_mode = conn_mode
 
     def startup_config(self):
         """Load additional config provided by user and append initial
         configurations set by vrnetlab."""
-        # if startup cfg DNE
-        if not os.path.exists(STARTUP_CONFIG_FILE):
-            self.logger.trace(f"Startup config file {STARTUP_CONFIG_FILE} is not found")
-            # rename init.conf to juniper.conf, this is our startup config
-            os.rename("init.conf", "juniper.conf")
-
-        # if startup cfg file is found
-        else:
+        # juniper.conf is (re)rendered from the pristine init.conf template on
+        # every start, so append the user startup config to it if it exists
+        if os.path.exists(STARTUP_CONFIG_FILE):
             self.logger.trace(
-                f"Startup config file {STARTUP_CONFIG_FILE} found, appending initial configuration"
+                f"Startup config file {STARTUP_CONFIG_FILE} found, appending to initial configuration"
             )
-            # append startup cfg to inital configuration
-            append_cfg = f"cat init.conf {STARTUP_CONFIG_FILE} >> juniper.conf"
-            subprocess.run(append_cfg, shell=True)
+            with open(STARTUP_CONFIG_FILE, "r") as file:
+                startup_cfg = file.read()
+            with open(JUNIPER_CONFIG_FILE, "a") as file:
+                file.write(startup_cfg)
 
         # generate mountable config disk based on juniper.conf file with base vrnetlab configs
-        subprocess.run(["./make-config.sh", "juniper.conf", "config.img"], check=True)
+        subprocess.run(["./make-config.sh", JUNIPER_CONFIG_FILE, "config.img"], check=True)
 
     def bootstrap_spin(self):
         """This function should be called periodically to do work."""
@@ -168,9 +179,10 @@ class VJUNOSEVOLVED_vm(vrnetlab.VM):
                 # Login
                 self.wait_write("\r", None)
 
-                _, loginMatch, _ = self.tn.expect([f"{self.hostname} login:".encode("utf-8")])
+                _, loginMatch, _ = self.tn.expect(
+                    [f"{self.hostname} login:".encode("utf-8")]
+                )
                 if loginMatch:
-
                     self.logger.info("Login prompt found")
 
                     # close telnet connection
@@ -185,7 +197,7 @@ class VJUNOSEVOLVED_vm(vrnetlab.VM):
         # no match, if we saw some output from the router it's probably
         # booting, so let's give it some more time
         if res != b"":
-            self.logger.trace("OUTPUT: %s" % res.decode('utf-8', errors="ignore"))
+            self.logger.trace("OUTPUT: %s" % res.decode("utf-8", errors="ignore"))
             # reset spins if we saw some output
             self.spins = 0
 
@@ -210,8 +222,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--hostname", default="vr-vjunosevolved", help="vJunosEvolved hostname"
     )
-    parser.add_argument("--username", default="vrnetlab", help="Username")
-    parser.add_argument("--password", default="VR-netlab9", help="Password")
+    parser.add_argument("--username", default="admin", help="Username") # not taken into account for this platform
+    parser.add_argument("--password", default="admin@123", help="Password")
     parser.add_argument(
         "--connection-mode", default="tc", help="Connection mode to use in the datapath"
     )

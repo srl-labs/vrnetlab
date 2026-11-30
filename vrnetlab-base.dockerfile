@@ -1,11 +1,17 @@
-FROM public.ecr.aws/docker/library/debian:bookworm-slim
+FROM public.ecr.aws/docker/library/debian:trixie-slim
 LABEL org.opencontainers.image.authors="roman@dodin.dev"
 
-COPY --from=ghcr.io/astral-sh/uv:0.5.18 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.11.23 /uv /uvx /bin/
 
 ARG DEBIAN_FRONTEND=noninteractive
 
+# Upgrade the packages that ship in debian:trixie-slim, so each rebuild of
+# the base gets the Debian fixes released since the upstream image was built.
+# --force-confdef/--force-confold keep dpkg from prompting about changed
+# conffiles; docker build has no stdin, so a prompt would fail the build.
 RUN apt-get update -qy \
+   && apt-get upgrade -y --no-install-recommends \
+   -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
    && apt-get install -y --no-install-recommends \
    ca-certificates \
    bridge-utils \
@@ -25,6 +31,8 @@ RUN apt-get update -qy \
    dosfstools \
    genisoimage \
    ovmf \
+   cloud-utils \
+   sshpass \
    && rm -rf /var/lib/apt/lists/*
 
 # copying the uv project
