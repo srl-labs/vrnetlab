@@ -311,15 +311,21 @@ class ArcOS_vm(vrnetlab.VM):
         # Commit and end
         self.wait_write("commit", wait="#")
         # the commit is atomic -- a single invalid line rejects the complete
-        # startup configuration, make sure this does not go unnoticed
-        (ridx, match, res) = self.tn.expect(
-            [b"Commit complete", b"Aborted:", b"Error:"], 60
-        )
-        if match and ridx > 0:
+        # startup configuration, make sure this does not go unnoticed.
+        # Wait for the config-mode prompt in the same read as the commit
+        # result: the console wrapper drops any bytes following a match, so
+        # matching on "Commit complete" alone can swallow the prompt and leave
+        # the following wait_write("end", wait="#") blocked forever.
+        (ridx, match, res) = self.tn.expect([rb"\)# $"], 300)
+        output = res.decode(errors="ignore")
+        if ridx < 0:
             self.logger.error(
-                f"startup config commit failed: {res.decode(errors='ignore')}"
+                f"startup config: no prompt after commit, continuing: {output}"
             )
-        self.wait_write("end", wait="#")
+        elif "Commit complete" not in output:
+            self.logger.error(f"startup config commit failed: {output}")
+        # the prompt was consumed above, so do not wait for it again
+        self.wait_write("end", wait=None)
 
 
 class ArcOS(vrnetlab.VR):
