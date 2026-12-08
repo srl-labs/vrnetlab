@@ -16,9 +16,11 @@ RUN apt-get update && \
     curl \
     ca-certificates \
     gnupg \
-    && apt-get clean
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=iouyap /iouyap /usr/bin/iouyap
+COPY .iourc /.iourc
 
 # Copy the entrypoint script
 COPY entrypoint.sh /entrypoint.sh
@@ -29,8 +31,5 @@ WORKDIR /iol
 
 # Add the IOL image and config files
 COPY *.bin /iol/iol.bin
-
-# Make the IOL image and script executable
-RUN chmod +x /iol/iol.bin
 
 ENTRYPOINT ["/entrypoint.sh"]
