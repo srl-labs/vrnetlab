@@ -166,11 +166,13 @@ class PAN_vm(vrnetlab.VM):
         self.logger.debug("applying mgmt addressing and credentials...")
         self.wait_write("configure", wait=None)
 
-        # configure mgmt interface
-        self.wait_write(
-            "set deviceconfig system ip-address 10.0.0.15 netmask 255.255.255.0 default-gateway 10.0.0.2",
-            "#",
-        )
+        # configure mgmt interface (skip when clab asks for DHCP on mgmt)
+        if self.mgmt_address_ipv4 != "dhcp":
+            v4_mgmt_address = vrnetlab.cidr_to_ddn(self.mgmt_address_ipv4)
+            self.wait_write(
+                f"set deviceconfig system ip-address {v4_mgmt_address[0]} netmask {v4_mgmt_address[1]} default-gateway {self.mgmt_gw_ipv4}",
+                "#",
+            )
 
         # configure mgmt user
         self.wait_write(f"set mgt-config users {self.username} password")
