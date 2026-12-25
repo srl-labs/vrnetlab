@@ -1,66 +1,178 @@
 # Cisco IOL (IOS on Linux)
 
-This is the containerlab/vrnetlab image for Cisco IOL (IOS On Linux). You can find the binary image as part of the CML image, with this [blog](https://marcstech.blog/archives/add-cisco-iol-containerlab-macos/) explaining the process.
+This is the Containerlab/vrnetlab image for Cisco IOL (IOS on Linux). The binary images are distributed as part of Cisco Modeling Labs (CML).
 
-Compared to other Cisco images, IOL runs very lightly: it executes purely as a binary and needs no virtualisation layer.
+Compared to other Cisco images, IOL runs very lightly: it executes purely as a binary and does not need a virtualisation layer.
 
-There are two types of IOL you can obtain:
+There are two types of IOL:
 
-- IOL, meant for Layer 3 operation as a router.
-- IOL-L2, meant to act as a L2/L2+ switch.
+- **IOL:** Intended for Layer 3 operation as a router.
+- **IOL-L2:** Intended to operate as a Layer 2/L2+ switch.
 
-## Building the image
+## Prerequisites
 
-Copy your IOL image into this directory, named as below, then run `make` or `make docker-image`.
+- Docker
+- GNU Make
+- Python 3
+- A Cisco CML installation with access to the IOL refplat images
+- Appropriate Cisco licensing and the required `.iourc` file
 
-| From                       | File                                  | Name it as                  | Tag           |
-| -------------------------- | ------------------------------------- | --------------------------- | ------------- |
-| CML 2.10+ (IOL)            | `iol-xe-17-18-02.tar.gz`              | keep as-is                  | `17.18.02`    |
-| CML 2.10+ (IOL-L2)         | `ioll2-xe-17-18-02.tar.gz`            | keep as-is                  | `L2-17.18.02` |
-| CML 2.9 and older (IOL)    | `x86_64_crb_linux-adventerprisek9-ms` | `cisco_iol-17.12.01.bin`    | `17.12.01`    |
-| CML 2.9 and older (IOL-L2) | `x86_64_crb_linux-adventerprisek9-ms` | `cisco_iol-L2-17.12.01.bin` | `L2-17.12.01` |
+## Building the images
 
-From CML 2.10 the refplat ships IOL as a container image archive; the build pulls the IOL binary
-out of it for you. Older refplats ship a loose binary under `iol-xe-x.y.z/` (or `ioll2-xe-x.y.z/`),
-which you must rename yourself — the `.bin` extension is what the build looks for.
+### CML 2.10 and newer
 
-Check the result with `docker images`:
+From CML 2.10, IOL is distributed as a container image archive. The build automatically extracts the IOL executable and `.iourc` file from the archive using `extract_cml_iol.py`.
 
-```sh
-REPOSITORY            TAG           IMAGE ID       CREATED          SIZE
-vrnetlab/cisco_iol    L2-17.12.01   c207d920446e   5 seconds ago    607MB
-vrnetlab/cisco_iol    17.12.01      30be6c875c80   12 minutes ago   704MB
-```
+Copy the downloaded archives into this directory. Keep their original filenames.
 
-### Extracting the binary by hand
+| Image type    | Archive filename           | Generated image tag |
+| ------------- | -------------------------- | ------------------- |
+| IOL router    | `iol-xe-17-18-02.tar.gz`   | `17.18.02`          |
+| IOL-L2 switch | `ioll2-xe-17-18-02.tar.gz` | `L2-17.18.02`       |
 
-Only needed if the automatic extraction breaks. The CML 2.10 archive is a container image archive;
-the IOL binary sits inside one of its layers.
+Build the router image:
 
 ```sh
-# list the layers, in order
-tar -xzOf iol-xe-17-18-02.tar.gz manifest.json
-
-# list a layer's contents; the binary is a regular file ending in .iol
-# (binary.iol is only a symlink to it)
-tar -xzOf iol-xe-17-18-02.tar.gz blobs/sha256/<layer> | tar -tvf -
-
-# pull it out, without unpacking the rest of the archive
-tar -xzOf iol-xe-17-18-02.tar.gz blobs/sha256/<layer> \
-  | tar -xOf - x86_64_crb_linux-adventerprisek9-ms.iol > cisco_iol-17.18.02.bin
+make IMAGE=iol-xe-17-18-02.tar.gz docker-build
 ```
 
-## Usage
+Build the Layer 2 switch image:
 
-Define the image in a topology. For IOL-L2, add `type: l2`.
+```sh
+make IMAGE=ioll2-xe-17-18-02.tar.gz docker-build
+```
+
+By default, images are tagged under `vrnetlab/cisco_iol`.
+
+To use a different local image repository or registry prefix:
+
+```sh
+make IMAGE=iol-xe-17-18-02.tar.gz REGISTRY=local-test/ docker-build
+make IMAGE=ioll2-xe-17-18-02.tar.gz REGISTRY=local-test/ docker-build
+```
+
+This produces:
+
+```text
+local-test/cisco_iol:17.18.02
+local-test/cisco_iol:L2-17.18.02
+```
+
+### CML 2.9 and older
+
+Older CML refplats distribute loose IOL binaries rather than container image archives.
+
+Copy the executable into this directory and rename it using the expected filename:
+
+| Image type    | Binary filename                          | Expected filename           | Generated image tag |
+| ------------- | ---------------------------------------- | --------------------------- | ------------------- |
+| IOL router    | `x86_64_crb_linux-adventerprisek9-ms`    | `cisco_iol-17.12.01.bin`    | `17.12.01`          |
+| IOL-L2 switch | `x86_64_crb_linux_l2-adventerprisek9-ms` | `cisco_iol-L2-17.12.01.bin` | `L2-17.12.01`       |
+
+Build using the same Make target:
+
+```sh
+make IMAGE=cisco_iol-17.12.01.bin docker-build
+make IMAGE=cisco_iol-L2-17.12.01.bin docker-build
+```
+
+### Verify the generated images
+
+Check the resulting images:
+
+```sh
+docker images | grep cisco_iol
+```
+
+Example:
+
+```text
+REPOSITORY             TAG           IMAGE ID       SIZE
+vrnetlab/cisco_iol     17.12.01      <image-id>     <size>
+vrnetlab/cisco_iol     L2-17.12.01   <image-id>     <size>
+```
+
+## Using the images with Containerlab
+
+Define the images in your Containerlab topology.
+
+For an IOL router:
 
 ```yaml
-# topology.clab.yaml
-name: mylab
 topology:
   nodes:
-    iol:
+    r1:
       kind: cisco_iol
-      image: vrnetlab/cisco_iol:<tag>
-      # type: l2  # only for IOL-L2
+      image: vrnetlab/cisco_iol:17.18.02
+```
+
+For an IOL-L2 switch, set `type: l2`:
+
+```yaml
+topology:
+  nodes:
+    sw1:
+      kind: cisco_iol
+      type: l2
+      image: vrnetlab/cisco_iol:L2-17.18.02
+```
+
+### Automating startup configuration
+
+Containerlab supports startup configuration files for Cisco IOL nodes.
+
+For example, organize the lab as follows:
+
+```text
+mylab/
+├── topology.clab.yml
+└── configs/
+    ├── r1.cfg
+    └── sw1.cfg
+```
+
+Reference the configuration files in the topology:
+
+```yaml
+name: cisco-iol-basic
+
+topology:
+  nodes:
+    r1:
+      kind: cisco_iol
+      image: vrnetlab/cisco_iol:17.18.02
+      startup-config: configs/r1.cfg
+
+    sw1:
+      kind: cisco_iol
+      type: l2
+      image: vrnetlab/cisco_iol:L2-17.18.02
+      startup-config: configs/sw1.cfg
+```
+
+Example router configuration (`configs/r1.cfg`):
+
+```text
+hostname R1
+
+interface Ethernet0/1
+ description TO-SW1
+ ip address 192.168.10.1 255.255.255.0
+ no shutdown
+
+interface Ethernet0/2
+ description TO-PC3
+ ip address 192.168.20.1 255.255.255.0
+ no shutdown
+```
+
+Example switch configuration (`configs/sw1.cfg`):
+
+```text
+hostname SW1
+
+interface Ethernet0/1
+ description TO-PC1
+ switchport mode access
+ no shutdown
 ```

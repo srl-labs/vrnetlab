@@ -11,6 +11,7 @@ cisco*.bin
 *.vdi
 *.iso
 *cidfile
+**/.iourc
 
 .DS_Store
 */.DS_Store
