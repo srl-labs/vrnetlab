@@ -13,13 +13,12 @@ jobs:
       github.event.comment.user.type == 'User' &&
       contains(fromJSON('["hellt","flosch62","FloSch62","kaelemc","sacckth"]'), github.event.comment.user.login) &&
       contains(github.event.comment.body, '/tofarev review')
-    uses: hellt/tofarev/.github/workflows/review.yml@ca96ef91456e98df7dc67f67260c6703755cb211
+    uses: hellt/tofarev/.github/workflows/review.yml@c352f015df1e4eef4c8360cde0da56e98101e9d1
     with:
       bot_repository: hellt/tofarev
-      bot_ref: ca96ef91456e98df7dc67f67260c6703755cb211
-      app_client_id: ${{ vars.TOFAREV_APP_CLIENT_ID }}
-      trusted_config: '{"repository":"srl-labs/vrnetlab","repositoryId":329897593,"allowedUsers":["hellt","flosch62","kaelemc","sacckth"],"shareSessions":true}'
+      bot_ref: c352f015df1e4eef4c8360cde0da56e98101e9d1
+      trusted_config: '{"repository":"srl-labs/vrnetlab","repositoryId":329897593,"allowedUsers":["hellt","flosch62","kaelemc","sacckth"],"shareSessions":true,"botUserId":365589665}'
     secrets:
       TOFAREV_API_KEY: ${{ secrets.TOFAREV_API_KEY }}
       TOFAREV_PAGES_DEPLOY_KEY: ${{ secrets.TOFAREV_PAGES_DEPLOY_KEY }}
-      TOFAREV_APP_PRIVATE_KEY: ${{ secrets.TOFAREV_APP_PRIVATE_KEY }}
+      TOFAREV_BOT_TOKEN: ${{ secrets.TOFAREV_BOT_TOKEN }}
