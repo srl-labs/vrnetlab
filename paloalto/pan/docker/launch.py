@@ -169,6 +169,8 @@ class PAN_vm(vrnetlab.VM):
         # configure mgmt interface (skip when clab asks for DHCP on mgmt)
         if self.mgmt_address_ipv4 != "dhcp":
             v4_mgmt_address = vrnetlab.cidr_to_ddn(self.mgmt_address_ipv4)
+            # the default mgmt type is dhcp-client, which ignores a static ip-address
+            self.wait_write("set deviceconfig system type static", "#")
             self.wait_write(
                 f"set deviceconfig system ip-address {v4_mgmt_address[0]} netmask {v4_mgmt_address[1]} default-gateway {self.mgmt_gw_ipv4}",
                 "#",
