@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 import requests
@@ -17,6 +18,8 @@ import vrnetlab
 
 STARTUP_CONFIG_FILE = "/config/startup-config.cfg"
 SAVED_CONFIG_FILE = "/config/device-state.tgz"
+ADVANCED_ROUTING_DIR = "/advanced-routing"
+ADVANCED_ROUTING_ISO = "/advanced-routing.iso"
 
 
 def handle_SIGCHLD(signal, frame):
@@ -61,6 +64,26 @@ class PAN_vm(vrnetlab.VM):
         # mgmt + 24 that show up in the vm, may as well populate them all in vrnetlab right away
         self.num_nics = 25
         self.nic_type = "virtio-net-pci"
+
+        # Advanced Routing Engine: off unless requested. It only takes effect at boot, so it can't
+        # be part of the startup config, which is applied once the VM is up.
+        if os.getenv("ADVANCED_ROUTING", "false").lower() == "true":
+            self.logger.info("Advanced Routing requested, attaching the PAN-OS bootstrap ISO")
+            self.create_advanced_routing_iso()
+            self.qemu_args.extend(["-cdrom", ADVANCED_ROUTING_ISO])
+
+    def create_advanced_routing_iso(self):
+        """Create a PAN-OS bootstrap package that enables Advanced Routing on the first boot"""
+        # PAN-OS sets these names, and wants the four directories even when they are empty
+        for directory in ("config", "content", "license", "software"):
+            os.makedirs(f"{ADVANCED_ROUTING_DIR}/{directory}", exist_ok=True)
+        with open(f"{ADVANCED_ROUTING_DIR}/config/init-cfg.txt", "w") as cfg:
+            # the mgmt type is the factory default; bootstrap_config() sets the final mgmt address
+            cfg.write("type=dhcp-client\nplugin-op-commands=advance-routing:enable\n")
+        subprocess.run(
+            ["genisoimage", "-quiet", "-J", "-R", "-V", "bootstrap", "-o", ADVANCED_ROUTING_ISO, ADVANCED_ROUTING_DIR],
+            check=True,
+        )
 
     def bootstrap_spin(self):
         """This function should be called periodically to do work."""
