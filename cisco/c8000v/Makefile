@@ -12,10 +12,15 @@ VERSION=$(shell V=$$(echo $(IMAGE) | sed -n 's/.*[^0-9]\([0-9]\+\.[0-9]\+\.[0-9]
 -include ../../makefile.include
 -include ../../makefile-install.include
 
+# CPU model for qemu, baked into the image as ENV QEMU_CPU (all modes).
+# "-cpu host" hangs 17.18+ on some nested-KVM hosts (KVM invalid VMCS right
+# after the kernel loads). Build with QEMU_CPU=host to restore the old default.
+QEMU_CPU?=Haswell-noTSX
+
 # Pass MODE to docker build
 docker-build: MODE?=autonomous
 docker-build: docker-build-common
-	(cd docker; docker build --build-arg MODE=$(MODE) -t $(REGISTRY)$(IMG_VENDOR)_$(IMG_NAME):$(VERSION) .)
+	(cd docker; docker build --build-arg MODE=$(MODE) --build-arg QEMU_CPU=$(QEMU_CPU) -t $(REGISTRY)$(IMG_VENDOR)_$(IMG_NAME):$(VERSION) .)
 	$(MAKE) docker-clean-build
 	@if [ "$(MODE)" = "autonomous" ]; then \
 		echo "Running install step for autonomous mode..."; \
