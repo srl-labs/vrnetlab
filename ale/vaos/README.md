@@ -70,6 +70,14 @@ healthy once the bootstrap described below is done.
 | eth12               | 1/1/30A   |
 | management          | EMP       |
 
+### MAC addresses
+
+vAOS makes the MAC addresses of the switch from the MAC address of its first
+network card. The launcher gives `0c:xx:xx:xx:00:00` to the first card
+and adds 1 for each card. The three bytes come from the name and the management
+address of the node: each node has its own ones, and keeps them when the lab is
+deployed again.
+
 ### Bootstrap
 
 Once the switch has booted (`+++ Link 1/1/1 operationally up` on the console),

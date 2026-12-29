@@ -7,6 +7,7 @@
 #        -append "console=ttyS0 GNS3=1 inifile=vAOS8x.ini connfile=vAOS8x_fab.con loglevel=0" \
 #        -hda vAOS8x.qcow2 -hdb cmm_chassis_info_vAOS8x.tar  (both IDE, e1000 NICs)
 
+import hashlib
 import ipaddress
 import logging
 import os
@@ -77,6 +78,11 @@ PORT_MAP = {
 
 # guest NIC index reserved for the management NIC (= EMP)
 MGMT_NIC_INDEX = 2
+
+# vAOS makes the MAC addresses of the switch from bytes 2 to 4 of the MAC address
+# of its first NIC. Each node needs its own ones, so the NICs are numbered from
+# 0c:xx:xx:xx:00:00 for the first one, then +1 for each NIC.
+MAC_PREFIX = "0c"
 
 # ---- Console bootstrap (EMP auto-configuration) -------------------------
 # After boot, launch.py logs in on the serial console and configures EMP.
@@ -222,6 +228,24 @@ class VAOS_vm(vrnetlab.VM):
         dev_str = re.sub(r",addr=0x[0-9a-fA-F]+", "", dev_str)
         return dev_str + ",bus=pci.1,addr=0x%x" % (nic_index + 1)
 
+    def _nic_mac(self, nic_index):
+        """MAC address of a guest NIC. It comes from the name and the management
+        address of the node, so a node has the same one at each deployment."""
+        node = (os.environ.get("CLAB_LABEL_CLAB_NODE_LONGNAME")
+                or os.environ.get("HOSTNAME") or self.hostname)
+        seed = "%s %s" % (node, self.mgmt_address_ipv4)
+        node_id = hashlib.sha256(seed.encode()).hexdigest()
+        return "%s:%s:%s:%s:00:%02x" % (
+            MAC_PREFIX, node_id[0:2], node_id[2:4], node_id[4:6], nic_index)
+
+    @staticmethod
+    def _set_mac(dev_str, mac):
+        """Give a MAC address to a -device string."""
+        return re.sub(r",mac=[^,]+", "", dev_str) + ",mac=" + mac
+
+    def get_mgmt_mac(self, last_octet=0):
+        return os.environ.get("CLAB_MGMT_MAC") or self._nic_mac(MGMT_NIC_INDEX)
+
     def gen_mgmt(self):
         # Put the management NIC on the EMP slot (guest index 2).
         res = super().gen_mgmt()
@@ -247,8 +271,11 @@ class VAOS_vm(vrnetlab.VM):
             if tok == "-device":
                 m = re.search(r"netdev=p(\d+)", res[i + 1])
                 if m:
-                    eth_i = int(m.group(1))
-                    res[i + 1] = self._set_slot(res[i + 1], self._eth_to_nic_index(eth_i))
+                    nic_index = self._eth_to_nic_index(int(m.group(1)))
+                    res[i + 1] = self._set_slot(res[i + 1], nic_index)
+                    # a macvtap NIC must keep the MAC address of its macvtap
+                    if self.conn_mode != "macvtap" or ",mac=" not in res[i + 1]:
+                        res[i + 1] = self._set_mac(res[i + 1], self._nic_mac(nic_index))
         return res
 
     def _log_port_map(self):

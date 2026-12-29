@@ -33,6 +33,86 @@ def launch():
     return module
 
 
+@pytest.fixture
+def nics(launch, monkeypatch):
+    """The MAC address of each guest NIC of a node, by eth number (0 = management)."""
+
+    def run(node="clab-lab-os1", address="172.20.20.2/24", wired=(), conn_mode="tc"):
+        def gen_mgmt(vm):
+            return ["-device", "e1000,netdev=p00,mac=" + vm.get_mgmt_mac()]
+
+        def gen_nics(vm):
+            res = []
+            for eth in range(1, max(wired, default=0) + 1):
+                mac = ",mac=aa:c1:ab:00:00:%02x" % eth if eth in wired else ""
+                res += ["-device", "e1000,netdev=p%02d%s,bus=pci.1,addr=0x9" % (eth, mac)]
+            return res
+
+        base = types.SimpleNamespace(gen_mgmt=gen_mgmt, gen_nics=gen_nics)
+        monkeypatch.setattr(
+            launch, "super", lambda: types.SimpleNamespace(
+                gen_mgmt=lambda: base.gen_mgmt(vm), gen_nics=lambda: base.gen_nics(vm)
+            ), raising=False,
+        )
+        if node:
+            monkeypatch.setenv("CLAB_LABEL_CLAB_NODE_LONGNAME", node)
+        else:
+            monkeypatch.delenv("CLAB_LABEL_CLAB_NODE_LONGNAME", raising=False)
+        vm = object.__new__(launch.VAOS_vm)
+        vm.hostname, vm.mgmt_address_ipv4 = "vaos", address
+        vm.nic_type, vm.conn_mode = "e1000", conn_mode
+        devices = [t for t in vm.gen_mgmt() + vm.gen_nics() if t.startswith("e1000")]
+        assert all(device.count(",mac=") == 1 for device in devices)
+        return {
+            int(device.split("netdev=p")[1][:2]): device.split(",mac=")[1].split(",")[0]
+            for device in devices
+        }
+
+    return run
+
+
+def test_mac_addresses_follow_the_nic_numbers(nics):
+    macs = nics(wired=(1, 2, 3))
+    assert macs[1].startswith("0c:") and macs[1].endswith(":00:00")
+    base = macs[1][:-2]
+    # the management NIC is the third one
+    assert macs == {0: base + "02", 1: base + "00", 2: base + "01", 3: base + "03"}
+
+
+def test_mac_addresses_do_not_depend_on_the_links(nics):
+    without, some, every = nics(), nics(wired=(7,)), nics(wired=(1, 2, 7))
+    assert without[1] == some[1] == every[1]
+    assert set(without) == {0, 1, 2}
+
+
+def test_each_node_has_its_own_mac_addresses(nics, monkeypatch):
+    first = nics()[1]
+    assert nics()[1] == first
+    assert nics(node="clab-lab-os2")[1] != first
+    assert nics(address="172.20.20.3/24")[1] != first
+    assert nics(node=None)[1] != first
+    monkeypatch.setenv("HOSTNAME", "4f1c2d3e4a5b")
+    container = nics(node=None)[1]
+    monkeypatch.setenv("HOSTNAME", "9a8b7c6d5e4f")
+    assert nics(node=None)[1] != container
+    names = [nics(node="clab-lab-os%d" % number)[1] for number in range(200)]
+    assert len(set(names)) == 200
+
+
+def test_management_mac_address_of_the_topology(nics, monkeypatch):
+    monkeypatch.setenv("CLAB_MGMT_MAC", "02:00:00:00:00:01")
+    macs = nics()
+    assert macs[0] == "02:00:00:00:00:01"
+    assert macs[1].startswith("0c:")
+
+
+def test_macvtap_keeps_its_mac_address(nics):
+    macs = nics(wired=(1, 3), conn_mode="macvtap")
+    assert macs[1] == "aa:c1:ab:00:00:01"
+    assert macs[3] == "aa:c1:ab:00:00:03"
+    assert macs[2].startswith("0c:")
+
+
 def console(*lines):
     return "\r\n".join(lines).encode()
 
