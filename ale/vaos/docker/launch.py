@@ -107,6 +107,9 @@ MGMT_NIC_INDEX = 2
 # mount with the generic_vm kind.
 DEFAULT_USER = "admin"
 DEFAULT_PASSWORD = "Switch@123"
+# Factory password of the admin user. Since 8.11R02, the image still has it and
+# asks for a new password at the first login.
+FACTORY_PASSWORD = "switch"
 GENERIC_VM_USER = "clab"
 GENERIC_VM_PASSWORD = "clab@123"
 STARTUP_CONFIG_PATHS = ["/config/startup-config.cfg", "/startup-config.cfg"]
@@ -120,6 +123,8 @@ SAVED_CONFIG = "/config/startup-config.cfg"
 # async console messages, e.g. "Sat Oct 31 14:02:19 : vcmNi thread INFO message:"
 ASYNC_HEADER_RE = re.compile(r"^\w{3} \w{3} +\d+ \d\d:\d\d:\d\d : ")
 LINE_PROMPT_RE = re.compile(r"^[\w.\-]*-> ?$")
+LOGIN_FAILED_RE = rb"Authentication failure|Login incorrect"
+CHANGE_PASSWORD_RE = rb"Enter current password:"
 LOGIN_RETRIES = 10
 LOGIN_RETRY_DELAY = 15
 # CLI prompt: a line that starts with "->" or "<name>->". Not anchored at the
@@ -456,26 +461,61 @@ class VAOS_vm(vrnetlab.VM):
     def _login(self, username, password):
         """Log in on the console. The first login prompt can come before AAA
         is ready, so retry a few times."""
+        passwords = [password]
+        if username == DEFAULT_USER and password != FACTORY_PASSWORD:
+            passwords.append(FACTORY_PASSWORD)
         for attempt in range(1, LOGIN_RETRIES + 1):
             self.logger.info("vAOS console login attempt %d as %s", attempt, username)
-            self.tn.write((username + "\r").encode())
-            ridx, _, _ = self.tn.expect([b"assword:"], 30)
-            if ridx != 0:
-                self.tn.write(b"\r")
-                self.tn.expect([b"login:"], 30)
-                continue
-            self.tn.write((password + "\r").encode())
-            ridx, _, _ = self.tn.expect(
-                [PROMPT_RE, rb"Authentication failure|Login incorrect"], 60
-            )
-            if ridx == 0:
-                self.logger.info("vAOS console login OK")
-                return True
+            for candidate in passwords:
+                if self._try_login(username, candidate, password):
+                    self.logger.info("vAOS console login OK")
+                    return True
+                self._wait_login_prompt()
             self.logger.warning("vAOS login failed, retrying in %ds", LOGIN_RETRY_DELAY)
             time.sleep(LOGIN_RETRY_DELAY)
-            self.tn.write(b"\r")
-            self.tn.expect([b"login:"], 30)
+            self._wait_login_prompt()
         return False
+
+    def _wait_login_prompt(self):
+        """Get a fresh login prompt."""
+        self.tn.write(b"\r")
+        self.tn.expect([b"login:"], 30)
+
+    def _try_login(self, username, candidate, password):
+        """Log in once with the password candidate. If vAOS then asks for a new
+        password, set the configured one."""
+        self.tn.write((username + "\r").encode())
+        if self.tn.expect([b"assword:"], 30)[0] != 0:
+            return False
+        self.tn.write((candidate + "\r").encode())
+        ridx, _, _ = self.tn.expect([PROMPT_RE, LOGIN_FAILED_RE, CHANGE_PASSWORD_RE], 60)
+        if ridx == 2:
+            self._change_password(candidate, password)
+        elif ridx == 0 and candidate != password:
+            self.logger.warning(
+                "vAOS still has its factory password: the configured one is not used"
+            )
+        return ridx in (0, 2)
+
+    def _change_password(self, current, new):
+        """Answer the password change that vAOS asks for at the first login."""
+        if new == current:
+            raise RuntimeError(
+                "vAOS asks for a new password at the first login: "
+                "set VAOS_PASSWORD to another value"
+            )
+        self.logger.info("vAOS asks for a new password, setting the configured one")
+        for answer, expected in (
+            (current, rb"Enter new password:"),
+            (new, rb"Retype new password:"),
+            (new, PROMPT_RE),
+        ):
+            self.tn.write((answer + "\r").encode())
+            if self.tn.expect([expected], 60)[0] != 0:
+                raise RuntimeError(
+                    "vAOS did not accept the configured password: "
+                    "check VAOS_PASSWORD against its password policy"
+                )
 
     def _push_config(self, path):
         """Send a startup config to the CLI, one line at a time."""
