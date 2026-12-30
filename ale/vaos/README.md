@@ -1,7 +1,8 @@
 # Alcatel-Lucent Enterprise OmniSwitch vAOS
 
 This is the vrnetlab docker image for the ALE OmniSwitch virtual AOS (vAOS) 8.x.
-Validated with vAOS 8.11.162.R01 (OS6870 simulation) and containerlab 0.77.0.
+Validated with vAOS 8.11.162.R01 and 8.11.69.R02 (OS6870 simulation) and
+containerlab 0.83.0.
 
 ## Building the docker image
 
@@ -54,6 +55,9 @@ With containerlab versions that do not have the `ale_vaos` kind yet, use the
 
 Default credentials: `admin` / `Switch@123`.
 
+Since 8.11R02, vAOS asks for a new password at the first login. The launcher sets
+the configured password, which must follow the password policy of vAOS.
+
 A node needs about 3 minutes to boot and apply its configuration. It reports
 healthy once the bootstrap described below is done.
 
@@ -65,6 +69,14 @@ healthy once the bootstrap described below is done.
 | eth11               | 1/1/29A   |
 | eth12               | 1/1/30A   |
 | management          | EMP       |
+
+### MAC addresses
+
+vAOS makes the MAC addresses of the switch from the MAC address of its first
+network card. The launcher gives `0c:xx:xx:xx:00:00` to the first card
+and adds 1 for each card. The three bytes come from the name and the management
+address of the node: each node has its own ones, and keeps them when the lab is
+deployed again.
 
 ### Bootstrap
 

@@ -7,6 +7,7 @@
 #        -append "console=ttyS0 GNS3=1 inifile=vAOS8x.ini connfile=vAOS8x_fab.con loglevel=0" \
 #        -hda vAOS8x.qcow2 -hdb cmm_chassis_info_vAOS8x.tar  (both IDE, e1000 NICs)
 
+import hashlib
 import ipaddress
 import logging
 import os
@@ -78,6 +79,11 @@ PORT_MAP = {
 # guest NIC index reserved for the management NIC (= EMP)
 MGMT_NIC_INDEX = 2
 
+# vAOS makes the MAC addresses of the switch from bytes 2 to 4 of the MAC address
+# of its first NIC. Each node needs its own ones, so the NICs are numbered from
+# 0c:xx:xx:xx:00:00 for the first one, then +1 for each NIC.
+MAC_PREFIX = "0c"
+
 # ---- Console bootstrap (EMP auto-configuration) -------------------------
 # After boot, launch.py logs in on the serial console and configures EMP.
 # All settings are optional environment variables (set them with "env:" in
@@ -107,6 +113,9 @@ MGMT_NIC_INDEX = 2
 # mount with the generic_vm kind.
 DEFAULT_USER = "admin"
 DEFAULT_PASSWORD = "Switch@123"
+# Factory password of the admin user. Since 8.11R02, the image still has it and
+# asks for a new password at the first login.
+FACTORY_PASSWORD = "switch"
 GENERIC_VM_USER = "clab"
 GENERIC_VM_PASSWORD = "clab@123"
 STARTUP_CONFIG_PATHS = ["/config/startup-config.cfg", "/startup-config.cfg"]
@@ -120,6 +129,8 @@ SAVED_CONFIG = "/config/startup-config.cfg"
 # async console messages, e.g. "Sat Oct 31 14:02:19 : vcmNi thread INFO message:"
 ASYNC_HEADER_RE = re.compile(r"^\w{3} \w{3} +\d+ \d\d:\d\d:\d\d : ")
 LINE_PROMPT_RE = re.compile(r"^[\w.\-]*-> ?$")
+LOGIN_FAILED_RE = rb"Authentication failure|Login incorrect"
+CHANGE_PASSWORD_RE = rb"Enter current password:"
 LOGIN_RETRIES = 10
 LOGIN_RETRY_DELAY = 15
 # CLI prompt: a line that starts with "->" or "<name>->". Not anchored at the
@@ -217,6 +228,24 @@ class VAOS_vm(vrnetlab.VM):
         dev_str = re.sub(r",addr=0x[0-9a-fA-F]+", "", dev_str)
         return dev_str + ",bus=pci.1,addr=0x%x" % (nic_index + 1)
 
+    def _nic_mac(self, nic_index):
+        """MAC address of a guest NIC. It comes from the name and the management
+        address of the node, so a node has the same one at each deployment."""
+        node = (os.environ.get("CLAB_LABEL_CLAB_NODE_LONGNAME")
+                or os.environ.get("HOSTNAME") or self.hostname)
+        seed = "%s %s" % (node, self.mgmt_address_ipv4)
+        node_id = hashlib.sha256(seed.encode()).hexdigest()
+        return "%s:%s:%s:%s:00:%02x" % (
+            MAC_PREFIX, node_id[0:2], node_id[2:4], node_id[4:6], nic_index)
+
+    @staticmethod
+    def _set_mac(dev_str, mac):
+        """Give a MAC address to a -device string."""
+        return re.sub(r",mac=[^,]+", "", dev_str) + ",mac=" + mac
+
+    def get_mgmt_mac(self, last_octet=0):
+        return os.environ.get("CLAB_MGMT_MAC") or self._nic_mac(MGMT_NIC_INDEX)
+
     def gen_mgmt(self):
         # Put the management NIC on the EMP slot (guest index 2).
         res = super().gen_mgmt()
@@ -242,8 +271,11 @@ class VAOS_vm(vrnetlab.VM):
             if tok == "-device":
                 m = re.search(r"netdev=p(\d+)", res[i + 1])
                 if m:
-                    eth_i = int(m.group(1))
-                    res[i + 1] = self._set_slot(res[i + 1], self._eth_to_nic_index(eth_i))
+                    nic_index = self._eth_to_nic_index(int(m.group(1)))
+                    res[i + 1] = self._set_slot(res[i + 1], nic_index)
+                    # a macvtap NIC must keep the MAC address of its macvtap
+                    if self.conn_mode != "macvtap" or ",mac=" not in res[i + 1]:
+                        res[i + 1] = self._set_mac(res[i + 1], self._nic_mac(nic_index))
         return res
 
     def _log_port_map(self):
@@ -456,26 +488,61 @@ class VAOS_vm(vrnetlab.VM):
     def _login(self, username, password):
         """Log in on the console. The first login prompt can come before AAA
         is ready, so retry a few times."""
+        passwords = [password]
+        if username == DEFAULT_USER and password != FACTORY_PASSWORD:
+            passwords.append(FACTORY_PASSWORD)
         for attempt in range(1, LOGIN_RETRIES + 1):
             self.logger.info("vAOS console login attempt %d as %s", attempt, username)
-            self.tn.write((username + "\r").encode())
-            ridx, _, _ = self.tn.expect([b"assword:"], 30)
-            if ridx != 0:
-                self.tn.write(b"\r")
-                self.tn.expect([b"login:"], 30)
-                continue
-            self.tn.write((password + "\r").encode())
-            ridx, _, _ = self.tn.expect(
-                [PROMPT_RE, rb"Authentication failure|Login incorrect"], 60
-            )
-            if ridx == 0:
-                self.logger.info("vAOS console login OK")
-                return True
+            for candidate in passwords:
+                if self._try_login(username, candidate, password):
+                    self.logger.info("vAOS console login OK")
+                    return True
+                self._wait_login_prompt()
             self.logger.warning("vAOS login failed, retrying in %ds", LOGIN_RETRY_DELAY)
             time.sleep(LOGIN_RETRY_DELAY)
-            self.tn.write(b"\r")
-            self.tn.expect([b"login:"], 30)
+            self._wait_login_prompt()
         return False
+
+    def _wait_login_prompt(self):
+        """Get a fresh login prompt."""
+        self.tn.write(b"\r")
+        self.tn.expect([b"login:"], 30)
+
+    def _try_login(self, username, candidate, password):
+        """Log in once with the password candidate. If vAOS then asks for a new
+        password, set the configured one."""
+        self.tn.write((username + "\r").encode())
+        if self.tn.expect([b"assword:"], 30)[0] != 0:
+            return False
+        self.tn.write((candidate + "\r").encode())
+        ridx, _, _ = self.tn.expect([PROMPT_RE, LOGIN_FAILED_RE, CHANGE_PASSWORD_RE], 60)
+        if ridx == 2:
+            self._change_password(candidate, password)
+        elif ridx == 0 and candidate != password:
+            self.logger.warning(
+                "vAOS still has its factory password: the configured one is not used"
+            )
+        return ridx in (0, 2)
+
+    def _change_password(self, current, new):
+        """Answer the password change that vAOS asks for at the first login."""
+        if new == current:
+            raise RuntimeError(
+                "vAOS asks for a new password at the first login: "
+                "set VAOS_PASSWORD to another value"
+            )
+        self.logger.info("vAOS asks for a new password, setting the configured one")
+        for answer, expected in (
+            (current, rb"Enter new password:"),
+            (new, rb"Retype new password:"),
+            (new, PROMPT_RE),
+        ):
+            self.tn.write((answer + "\r").encode())
+            if self.tn.expect([expected], 60)[0] != 0:
+                raise RuntimeError(
+                    "vAOS did not accept the configured password: "
+                    "check VAOS_PASSWORD against its password policy"
+                )
 
     def _push_config(self, path):
         """Send a startup config to the CLI, one line at a time."""
